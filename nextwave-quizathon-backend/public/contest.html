@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Quiz View</title>
+    <style>
+        /* Mobile-First CSS */
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f4f7f6; margin: 0; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+        .container { width: 90%; max-width: 400px; background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); text-align: center; }
+        
+        input { width: 100%; padding: 12px; margin: 10px 0; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; }
+        
+        /* Dynamic Button Styles */
+        .action-btn { width: 100%; padding: 15px; border: none; border-radius: 8px; font-size: 18px; font-weight: bold; cursor: pointer; transition: 0.2s; color: white; margin-top: 15px; }
+        .btn-skip { background-color: #ffc107; color: #333; } /* Yellow */
+        .btn-next { background-color: #28a745; color: white; } /* Green */
+        .btn-blue { background-color: #007bff; color: white; width: 100%; padding: 12px; border: none; border-radius: 8px; font-size: 16px; cursor: pointer; }
+
+        /* Option Styles */
+        .option-btn { width: 100%; padding: 15px; margin: 5px 0; background: #fff; border: 2px solid #e9ecef; border-radius: 8px; cursor: pointer; font-size: 16px; text-align: left; }
+        .option-selected { background: #e3f2fd; border-color: #007bff; color: #0056b3; font-weight: bold; }
+        
+        .hidden { display: none; }
+        .header-row { display: flex; justify-content: space-between; font-size: 0.9em; color: #666; margin-bottom: 10px; }
+    </style>
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+
+    <div class="container">
+        
+        <div id="login-screen">
+            <h2>Join Quiz</h2>
+            <input type="text" id="team-name" placeholder="Your Name / Team Name">
+            <input type="number" id="team-room" placeholder="Room Code">
+            <button class="btn-blue" onclick="joinTeam()">Enter Room</button>
+            <p id="error-msg" style="color:red; margin-top:10px;"></p>
+        </div>
+
+        <div id="waiting-screen" class="hidden">
+            <h2>Welcome, <span id="display-name"></span>!</h2>
+            <div style="padding: 20px; background: #eee; border-radius: 8px; animation: pulse 1.5s infinite;">
+                ⏳ Waiting for Host to start...
+            </div>
+        </div>
+
+        <div id="game-screen" class="hidden">
+            <div class="header-row">
+                <span id="q-counter">Question 1</span>
+                <span id="skip-counter" style="color:orange; font-weight:bold;"></span>
+            </div>
+
+            <h3 id="q-text" style="min-height: 60px;">Loading...</h3>
+
+            <div id="options-container"></div>
+
+            <button id="main-action-btn" class="action-btn btn-skip" onclick="handleSubmit()">
+                SKIP THIS QUESTION
+            </button>
+        </div>
+
+        <div id="end-screen" class="hidden">
+            <h1 style="font-size: 50px;">🎉</h1>
+            <h2>Test Completed!</h2>
+            <p id="final-score" style="font-size: 20px; font-weight: bold;"></p>
+            <p style="color: #666;">Check the main screen for the leaderboard.</p>
+        </div>
+
+    </div>
+
+    <script>
+        const socket = io();
+        let myRoom = "";
+        let currentSelection = null; // null = Skip, number = Answer
+
+        // 1. Join Logic
+        function joinTeam() {
+            const name = document.getElementById('team-name').value;
+            const code = document.getElementById('team-room').value;
+            if(!name || !code) return;
+
+            myRoom = code;
+            socket.emit('join_team', { roomCode: code, teamName: name });
+        }
+
+        socket.on('joined_success', (data) => {
+            document.getElementById('login-screen').classList.add('hidden');
+            document.getElementById('waiting-screen').classList.remove('hidden');
+            document.getElementById('display-name').innerText = data.teamName;
+        });
+
+        socket.on('error', (msg) => alert(msg));
+
+        // 2. Start Logic
+        socket.on('test_started', () => {
+            document.getElementById('waiting-screen').classList.add('hidden');
+            document.getElementById('game-screen').classList.remove('hidden');
+            loadNextQuestion();
+        });
+
+        function loadNextQuestion() {
+            // Reset UI for new question
+            currentSelection = null;
+            updateButtonState(); 
+            document.getElementById('q-text').innerText = "Loading...";
+            document.getElementById('options-container').innerHTML = "";
+            
+            // Ask Server for Question
+            socket.emit('request_next_question', { roomCode: myRoom });
+        }
+
+        // 3. Receive Question
+        socket.on('receive_personal_question', (data) => {
+            // Update Headers
+            const header = data.isSkippedReview ? "Revisiting Skipped Question" : `Question ${data.qIndex + 1} / ${data.total}`;
+            document.getElementById('q-counter').innerText = header;
+            
+            const skips = data.remainingSkips;
+            document.getElementById('skip-counter').innerText = skips > 0 ? `${skips} Skipped` : "";
+
+            // Update Text
+            document.getElementById('q-text').innerText = data.question;
+
+            // Generate Options
+            const container = document.getElementById('options-container');
+            container.innerHTML = "";
+            
+            data.options.forEach((opt, index) => {
+                const btn = document.createElement('button');
+                btn.className = 'option-btn';
+                btn.innerText = opt;
+                btn.onclick = () => selectOption(index, btn);
+                container.appendChild(btn);
+            });
+        });
+
+        // 4. Selection Logic (The core "Skip vs Next" feature)
+        function selectOption(index, btnElement) {
+            currentSelection = index;
+
+            // Highlight visual
+            document.querySelectorAll('.option-btn').forEach(b => b.classList.remove('option-selected'));
+            btnElement.classList.add('option-selected');
+
+            updateButtonState();
+        }
+
+        function updateButtonState() {
+            const btn = document.getElementById('main-action-btn');
+            
+            if (currentSelection === null) {
+                // No selection made -> SKIP Mode
+                btn.innerText = "SKIP THIS QUESTION ⏩";
+                btn.className = "action-btn btn-skip";
+            } else {
+                // Selection made -> SUBMIT Mode
+                btn.innerText = "NEXT QUESTION ✅";
+                btn.className = "action-btn btn-next";
+            }
+        }
+
+        // 5. Submit Handler
+        function handleSubmit() {
+            const isSkipping = (currentSelection === null);
+            
+            socket.emit('submit_student_answer', {
+                roomCode: myRoom,
+                answerIndex: currentSelection,
+                isSkipped: isSkipping
+            });
+        }
+
+        // 6. Server Acknowledged Answer -> Load Next
+        socket.on('answer_ack', () => {
+            loadNextQuestion();
+        });
+
+        // 7. Finish
+        socket.on('test_completed', (data) => {
+            document.getElementById('game-screen').classList.add('hidden');
+            document.getElementById('end-screen').classList.remove('hidden');
+            document.getElementById('final-score').innerText = `Your Score: ${data.score}`;
+        });
+
+        /* Simple Pulse Animation for Waiting Screen */
+        const styleSheet = document.createElement("style");
+        styleSheet.innerText = `
+            @keyframes pulse { 0% { opacity: 0.6; } 50% { opacity: 1; } 100% { opacity: 0.6; } }
+        `;
+        document.head.appendChild(styleSheet);
+
+    </script>
+</body>
+</html>

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>NextWave Quizathon Tester</title>
+    <style>
+        body { font-family: sans-serif; display: flex; gap: 20px; padding: 20px; background: #f0f0f0; }
+        .section { flex: 1; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        h2 { margin-top: 0; border-bottom: 2px solid #ddd; padding-bottom: 10px; }
+        .hidden { display: none; }
+        .active-turn { border: 2px solid green; background: #eaffea; }
+        .waiting-turn { border: 2px solid orange; background: #fff5e0; }
+        input, button, select { display: block; width: 100%; margin-bottom: 10px; padding: 8px; box-sizing: border-box; }
+        #dash-scores { margin-top: 20px; font-weight: bold; }
+        .btn-green { background-color: #28a745; color: white; border: none; font-weight: bold; cursor: pointer; }
+        .btn-green:hover { background-color: #218838; }
+        .btn-green:disabled { background-color: #ccc; cursor: not-allowed; }
+    </style>
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+
+<div class="section" id="admin-panel">
+    <h2>Admin Panel</h2>
+    <a href="admin-history.html" style="display: inline-block; margin-bottom: 10px; color: #007bff; text-decoration: none; font-weight: bold;">📊 View Quiz History</a>
+    <br>
+    <a href="contest.html" target="_blank" style="display: inline-block; margin-bottom: 20px; color: #28a745; text-decoration: none; font-weight: bold;">🔗 Open Student View (contest.html)</a>
+    
+    <div id="upload-section">
+        <h3>Step 1: Upload Quiz (Excel)</h3>
+        <input type="text" id="quiz-title" placeholder="Quiz Title (e.g. Round 1)">
+        <input type="file" id="quiz-file" accept=".xlsx">
+        <button onclick="uploadQuiz()">Upload & Prepare</button>
+        <p id="upload-status" style="color: blue;"></p>
+    </div>
+
+    <hr>
+
+    <div id="create-section" class="hidden">
+        <h3>Step 2: Start Game</h3>
+        
+        <input type="text" id="session-name" placeholder="Enter Quiz Name (e.g. Batch 1 Final)">
+        
+        <label style="font-weight: bold;">Select Game Mode:</label>
+        <select id="game-mode">
+            <option value="round-robin">1. Round Robin (Turn Based - Admin Controlled)</option>
+            <option value="student-paced">2. Student Paced (Rapid Fire - Self Paced)</option>
+        </select>
+
+        <p>Quiz ID loaded: <span id="loaded-quiz-id">None</span></p>
+        <button onclick="createRoom()">Generate Quiz Code & Start</button>
+    </div>
+
+    <div id="admin-controls" class="hidden">
+        <p style="font-size: 20px; font-weight: bold;">Room Code: <span id="admin-room-code" style="color:red"></span></p>
+        
+        <button id="next-btn" onclick="nextQuestion()">Next Question / Start Round</button>
+        
+        <button id="start-test-btn" class="hidden btn-green" onclick="startTest()">🚀 START STUDENT TEST</button>
+    </div>
+    
+    <div id="admin-log"></div>
+</div>
+
+<div class="section" id="dashboard-panel">
+    <h2>Big Screen Dashboard</h2>
+    <input type="text" id="dash-room-input" placeholder="Enter Room Code">
+    <button onclick="joinDashboard()">Connect Dashboard</button>
+    <div id="dash-display">
+        <h3 id="dash-status">Waiting for game...</h3>
+        <h1 id="dash-question"></h1>
+        <div id="dash-scores"></div>
+    </div>
+</div>
+
+<script>
+    const socket = io();
+    let currentQuizId = null;
+
+    // --- ADMIN: UPLOAD ---
+    async function uploadQuiz() {
+        const fileInput = document.getElementById('quiz-file');
+        const titleInput = document.getElementById('quiz-title');
+        const status = document.getElementById('upload-status');
+
+        if (!fileInput.files[0]) {
+            alert("Please select a file");
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('file', fileInput.files[0]);
+        formData.append('title', titleInput.value || "Quiz");
+
+        status.innerText = "Uploading...";
+        status.style.color = "blue";
+
+        try {
+            const res = await fetch('/api/upload-quiz', {
+                method: 'POST',
+                body: formData
+            });
+
+            if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+            const data = await res.json();
+
+            if (data.success) {
+                currentQuizId = data.quizId;
+                status.innerText = `✓ Success! ${data.count} questions loaded.`;
+                status.style.color = "green";
+                
+                document.getElementById('upload-section').classList.add('hidden');
+                document.getElementById('create-section').classList.remove('hidden');
+                document.getElementById('loaded-quiz-id').innerText = data.quizId;
+            } else {
+                status.innerText = `✗ Error: ${data.error}`;
+                status.style.color = "red";
+            }
+        } catch (e) {
+            console.error('Upload Error:', e);
+            status.innerText = `✗ Network Error: ${e.message}`;
+            status.style.color = "red";
+        }
+    }
+
+    // --- ADMIN: CREATE ROOM ---
+    function createRoom() {
+        const name = document.getElementById('session-name').value;
+        const mode = document.getElementById('game-mode').value;
+
+        if (!name) {
+            alert("Please give this Quiz Session a name!");
+            return;
+        }
+
+        if (!currentQuizId) {
+            alert("No Quiz Loaded! Using Demo mode.");
+        }
+        
+        socket.emit('create_room', { 
+            quizId: currentQuizId, 
+            quizName: name,
+            mode: mode 
+        });
+    }
+
+    socket.on('room_created', (data) => {
+        document.getElementById('create-section').classList.add('hidden');
+        document.getElementById('admin-controls').classList.remove('hidden');
+        document.getElementById('admin-room-code').innerText = data.roomCode;
+        document.getElementById('admin-log').innerHTML += `<p>Room Created: ${data.roomCode} (${data.mode})</p>`;
+
+        // TOGGLE BUTTONS BASED ON MODE
+        if (data.mode === 'student-paced') {
+            document.getElementById('next-btn').classList.add('hidden');
+            document.getElementById('start-test-btn').classList.remove('hidden');
+        } else {
+            document.getElementById('next-btn').classList.remove('hidden');
+            document.getElementById('start-test-btn').classList.add('hidden');
+        }
+    });
+
+    // --- ADMIN: CONTROLS ---
+    function nextQuestion() {
+        const code = document.getElementById('admin-room-code').innerText;
+        socket.emit('next_question', code);
+    }
+
+    function startTest() {
+        const code = document.getElementById('admin-room-code').innerText;
+        if(confirm("Are you sure you want to start the test for all students?")) {
+            socket.emit('start_student_paced_test', code);
+            const btn = document.getElementById('start-test-btn');
+            btn.disabled = true;
+            btn.innerText = "Test In Progress...";
+            btn.style.backgroundColor = "#6c757d"; // Grey out
+        }
+    }
+
+    // --- DASHBOARD LOGIC ---
+    function joinDashboard() {
+        const code = document.getElementById('dash-room-input').value;
+        socket.emit('join_dashboard', code);
+        document.getElementById('dash-status').innerText = "Dashboard Connected. Waiting for updates.";
+    }
+
+    socket.on('update_dashboard', (data) => {
+        console.log("Dashboard Update:", data);
+        
+        // Render Scores (Sorted High to Low)
+        const sortedTeams = data.teams.sort((a,b) => b.score - a.score);
+        let html = "<ul>";
+        sortedTeams.forEach(t => html += `<li>${t.name}: ${t.score}</li>`);
+        html += "</ul>";
+        document.getElementById('dash-scores').innerHTML = html;
+
+        if (data.mode === 'student-paced') {
+             document.getElementById('dash-status').innerText = "Student Paced Test Running...";
+             document.getElementById('dash-question').innerText = "Live Leaderboard";
+        } else {
+            // Round Robin Logic
+            if (data.activeTeam) {
+                document.getElementById('dash-status').innerText = `Current Turn: ${data.activeTeam}`;
+            }
+            if (data.currentQuestion) {
+                document.getElementById('dash-question').innerText = data.currentQuestion;
+            }
+            if (data.isLastQuestion) {
+                document.getElementById('next-btn').innerText = 'Complete the Session';
+            }
+        }
+    });
+
+    socket.on('reveal_answer', (data) => {
+        document.getElementById('dash-status').innerText = `Winner: ${data.winner}. Correct Answer Index: ${data.correctIndex}`;
+        let html = "<ul>";
+        data.updatedTeams.forEach(t => html += `<li>${t.name}: ${t.score}</li>`);
+        html += "</ul>";
+        document.getElementById('dash-scores').innerHTML = html;
+    });
+
+</script>
+</body>
+</html>

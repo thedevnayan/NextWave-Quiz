@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Quiz History Admin</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; background: #f4f4f9; }
+        .container { max-width: 1000px; margin: 0 auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        h1 { border-bottom: 2px solid #ddd; padding-bottom: 10px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        th, td { padding: 12px; border: 1px solid #ddd; text-align: left; }
+        th { background-color: #007bff; color: white; }
+        tr:hover { background-color: #f1f1f1; cursor: pointer; }
+        .back-btn { display: inline-block; margin-bottom: 20px; text-decoration: none; color: #007bff; font-weight: bold; }
+        
+        /* Modal Styles */
+        #detail-view { display: none; margin-top: 30px; border-top: 4px solid #333; padding-top: 20px; }
+        .log-correct { color: green; font-weight: bold; }
+        .log-wrong { color: red; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <a href="index.html" class="back-btn">← Back to Live Dashboard</a>
+        <h1>Past Quiz Records</h1>
+
+        <table id="history-table">
+            <thead>
+                <tr>
+                    <th>Quiz Name</th>
+                    <th>Date</th>
+                    <th>Teams</th>
+                    <th>Winner (Top Score)</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody id="history-body">
+                </tbody>
+        </table>
+
+        <div id="detail-view">
+            <h2 id="detail-title">Quiz Details</h2>
+            <button id="export-btn" style="float: right; background: green; color: white; padding: 5px 10px; cursor: pointer;">
+    Export to Excel
+</button>
+            <div id="detail-stats"></div>
+            
+            <h3>Question Log</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Question</th>
+                        <th>Team</th>
+                        <th>Result</th>
+                        <th>Time Taken</th>
+                    </tr>
+                </thead>
+                <tbody id="log-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        // Load History on Page Load
+        async function loadHistory() {
+            try {
+                const res = await fetch('/api/history');
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+                }
+                
+                const data = await res.json();
+                console.log('History data received:', data);
+                
+                const tbody = document.getElementById('history-body');
+                tbody.innerHTML = '';
+
+                if (!data || data.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 30px; color: #999;"><strong>No completed quiz sessions found.</strong><br>Complete a quiz session first, then come back to view history.<br><br><button onclick="viewAllSessions()" style="padding:8px 15px; background:#007bff; color:white; border:none; border-radius:4px; cursor:pointer;">Debug: View All Sessions</button></td></tr>';
+                    return;
+                }
+
+                data.forEach(session => {
+                    // Find winner
+                    const sortedTeams = session.teams.sort((a,b) => b.score - a.score);
+                    const winner = sortedTeams.length > 0 ? `${sortedTeams[0].name} (${sortedTeams[0].score})` : "No Teams";
+                    const date = new Date(session.startTime).toLocaleString();
+
+                    const tr = document.createElement('tr');
+                    tr.innerHTML = `
+                        <td>${session.quizName}</td>
+                        <td>${date}</td>
+                        <td>${session.teams.length}</td>
+                        <td>${winner}</td>
+                        <td><button onclick="viewDetails('${session._id}')">View Report</button></td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+            } catch (err) {
+                console.error('Error loading history:', err);
+                document.getElementById('history-body').innerHTML = '<tr><td colspan="5" style="color: red; text-align: center;">Error loading history: ' + err.message + '</td></tr>';
+            }
+        }
+        
+        // Debug function to view all sessions
+        async function viewAllSessions() {
+            try {
+                const res = await fetch('/api/debug/all-sessions');
+                const data = await res.json();
+                console.log('All sessions:', data);
+                alert(`Total Sessions: ${data.total}\n\n${data.sessions.map(s => `${s.quizName} (isLive: ${s.isLive})`).join('\n')}`);
+            } catch (err) {
+                console.error('Error fetching all sessions:', err);
+                alert('Error: ' + err.message);
+            }
+        }
+
+        // View Specific Details
+     async function viewDetails(id) {
+            try {
+                const res = await fetch(`/api/history/${id}`);
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+                }
+                
+                const session = await res.json();
+                console.log('Session details:', session);
+
+                document.getElementById('detail-view').style.display = 'block';
+                document.getElementById('detail-title').innerText = `Report: ${session.quizName}`;
+                
+                // --- NEW CODE: Bind the Export Button ---
+                const exportBtn = document.getElementById('export-btn');
+                if (exportBtn) {
+                    exportBtn.onclick = function() {
+                        // Directly trigger the browser download
+                        window.location.href = `/api/history/${id}/export`;
+                    };
+                } else {
+                    console.warn("Export button (id='export-btn') not found in HTML");
+                }
+                // ----------------------------------------
+
+                // Render Logs
+                const logBody = document.getElementById('log-body');
+                logBody.innerHTML = '';
+                
+                if(session.logs && session.logs.length > 0) {
+                    session.logs.forEach(log => {
+                        const row = document.createElement('tr');
+                        const time = new Date(log.timestamp).toLocaleTimeString();
+                        const statusClass = log.isCorrect ? 'log-correct' : 'log-wrong';
+                        const statusText = log.isCorrect ? 'CORRECT' : 'WRONG';
+                        // Handle cases where timeTakenSeconds might be undefined (older logs)
+                        const timeTaken = log.timeTakenSeconds ? log.timeTakenSeconds.toFixed(2) : "N/A";
+                        
+                        row.innerHTML = `
+                            <td>${time}</td>
+                            <td>${log.questionText}</td>
+                            <td>${log.teamName}</td>
+                            <td class="${statusClass}">${statusText}</td>
+                            <td>${timeTaken}s</td>
+                        `;
+                        logBody.appendChild(row);
+                    });
+                } else {
+                    logBody.innerHTML = '<tr><td colspan="5">No logs found for this session.</td></tr>';
+                }
+                
+                // Scroll to details
+                document.getElementById('detail-view').scrollIntoView({behavior: 'smooth'});
+            } catch (err) {
+                console.error('Error loading details:', err);
+                alert('Error loading session details: ' + err.message);
+            }
+        }
+
+        loadHistory();
+    </script>
+</body>
+</html>
